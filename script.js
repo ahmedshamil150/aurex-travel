@@ -95,6 +95,7 @@ document.addEventListener('DOMContentLoaded', () => {
     };
 
     // Load live prices from Supabase (updates FIXED_ROUTE_PRICES in place)
+    let livePricesReady;
     async function loadLivePrices() {
         if (!publicDb) return;
         try {
@@ -104,13 +105,20 @@ document.addEventListener('DOMContentLoaded', () => {
             data.forEach(row => {
                 const route = (row.route || '').toLowerCase().replace(/\s+/g, ' ').trim();
                 const key = normalizeRouteKey(route);
-                if (key) live[key] = { saloon: Number(row.saloon) || 0, mpv: Number(row.mpv) || 0 };
+                const pricing = { saloon: Number(row.saloon) || 0, mpv: Number(row.mpv) || 0 };
+                if (key) live[key] = pricing;
+                const exactKey = normalizeRouteText(route);
+                if (exactKey) live[exactKey] = pricing;
             });
             if (Object.keys(live).length) FIXED_ROUTE_PRICES = live;
             window.dispatchEvent(new Event('pricesLoaded'));
         } catch (e) {
             console.warn('Could not load live prices:', e);
         }
+    }
+
+    function normalizeRouteText(route) {
+        return (route || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().replace(/\s+/g, ' ');
     }
 
     function normalizeRouteKey(route) {
@@ -125,14 +133,14 @@ document.addEventListener('DOMContentLoaded', () => {
         let from = null, to = null;
         const parts = r.split(/\bto\b/);
         if (parts.length === 2) {
-            from = normalizeLocation(parts[0].trim());
-            to = normalizeLocation(parts[1].trim());
+            from = normalizeLocation(parts[0].trim()) || normalizeRouteText(parts[0]);
+            to = normalizeLocation(parts[1].trim()) || normalizeRouteText(parts[1]);
         }
         if (!from || !to || from === to) return null;
         return `${from}->${to}`;
     }
 
-    loadLivePrices();
+    livePricesReady = loadLivePrices();
 
     const AIRPORT_COORDS = {
         'heathrow':      { lat: 51.4700, lon: -0.4543 },
@@ -364,25 +372,31 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function getFixedPrice(pickup, dropoff, vehicleType) {
-        const from = normalizeLocation(pickup);
-        const to   = normalizeLocation(dropoff);
-        if (!from || !to || from === to) return null;
-        const key     = `${from}->${to}`;
-        const keyRev  = `${to}->${from}`;
-        const pricing = FIXED_ROUTE_PRICES[key] || FIXED_ROUTE_PRICES[keyRev];
+        const pricing = getRoutePricing(pickup, dropoff);
         if (!pricing) return null;
         const type = vehicleType && vehicleType.toLowerCase().includes('mpv') ? 'mpv' : 'saloon';
         return pricing[type] !== undefined ? pricing[type] : Math.min(...Object.values(pricing));
     }
 
     function getBothFixedPrices(pickup, dropoff) {
-        const from = normalizeLocation(pickup);
-        const to   = normalizeLocation(dropoff);
-        if (!from || !to || from === to) return null;
-        const key = `${from}->${to}`;
-        const pricing = FIXED_ROUTE_PRICES[key] || FIXED_ROUTE_PRICES[`${to}->${from}`];
+        const pricing = getRoutePricing(pickup, dropoff);
         if (!pricing) return null;
         return { saloon: pricing.saloon, mpv: pricing.mpv };
+    }
+
+    function getRoutePricing(pickup, dropoff) {
+        const from = normalizeLocation(pickup);
+        const to = normalizeLocation(dropoff);
+        const routeKey = normalizeRouteKey(`${pickup} to ${dropoff}`);
+        const reverseRouteKey = normalizeRouteKey(`${dropoff} to ${pickup}`);
+        const exactKey = normalizeRouteText(`${pickup} to ${dropoff}`);
+        const reverseExactKey = normalizeRouteText(`${dropoff} to ${pickup}`);
+        return FIXED_ROUTE_PRICES[routeKey]
+            || FIXED_ROUTE_PRICES[reverseRouteKey]
+            || FIXED_ROUTE_PRICES[exactKey]
+            || FIXED_ROUTE_PRICES[reverseExactKey]
+            || (from && to && from !== to && (FIXED_ROUTE_PRICES[`${from}->${to}`] || FIXED_ROUTE_PRICES[`${to}->${from}`]))
+            || null;
     }
 
     function getInputCoords(inputId) {
@@ -398,15 +412,11 @@ document.addEventListener('DOMContentLoaded', () => {
     async function calculateRouteEstimate(pickup, dropoff, vehicleType, pickupCoords = null, dropoffCoords = null) {
         const fromKey = normalizeLocation(pickup);
         const toKey   = normalizeLocation(dropoff);
-        if (fromKey && toKey && fromKey !== toKey) {
-            const key     = `${fromKey}->${toKey}`;
-            const keyRev  = `${toKey}->${fromKey}`;
-            const pricing = FIXED_ROUTE_PRICES[key] || FIXED_ROUTE_PRICES[keyRev];
-            if (pricing) {
-                const type  = vehicleType && vehicleType.toLowerCase().includes('mpv') ? 'mpv' : 'saloon';
-                const price = pricing[type] !== undefined ? pricing[type] : Math.min(...Object.values(pricing));
-                return { miles: null, price, fixed: true };
-            }
+        const pricing = getRoutePricing(pickup, dropoff);
+        if (pricing) {
+            const type  = vehicleType && vehicleType.toLowerCase().includes('mpv') ? 'mpv' : 'saloon';
+            const price = pricing[type] !== undefined ? pricing[type] : Math.min(...Object.values(pricing));
+            return { miles: null, price, fixed: true };
         }
 
         try {
@@ -847,6 +857,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const btn     = quoteForm.querySelector('button[type="submit"]');
             if (!pickup || !dropoff) return;
             try {
+                await livePricesReady;
                 if (btn) { btn.textContent = 'Calculating...'; btn.disabled = true; }
                 const both = getBothFixedPrices(pickup, dropoff);
                 const priceEl  = document.getElementById('estimatedPrice');
@@ -896,6 +907,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const btn     = instantForm.querySelector('button[type="submit"]');
             if (!pickup || !dropoff) return;
             try {
+                await livePricesReady;
                 if (btn) { btn.textContent = 'Calculating...'; btn.disabled = true; }
                 const isReturn = document.getElementById('iTripReturn')?.checked;
                 const pickupCoords = getInputCoords('iFrom');
@@ -940,6 +952,47 @@ document.addEventListener('DOMContentLoaded', () => {
             finally   { if (btn) { btn.textContent = 'Calculate Estimate'; btn.disabled = false; } }
         });
     }
+
+    function attachWhatsAppButton(id, getMessage) {
+        const button = document.getElementById(id);
+        if (!button) return;
+        button.addEventListener('click', () => {
+            const message = getMessage();
+            if (message) sendToWhatsApp(message);
+        });
+    }
+
+    attachWhatsAppButton('quoteWhatsAppBtn', () => {
+        const pickup = document.getElementById('quoteFrom')?.value.trim() || '';
+        const dropoff = document.getElementById('quoteTo')?.value.trim() || '';
+        if (!pickup || !dropoff) { alert('Please enter both pickup and drop-off locations first.'); return null; }
+        return `Hello Aurex, I would like a quote.\n\nPickup: ${pickup}\nDrop-off: ${dropoff}`;
+    });
+
+    attachWhatsAppButton('instantQuoteWhatsAppBtn', () => {
+        const pickup = document.getElementById('iFrom')?.value.trim() || '';
+        const dropoff = document.getElementById('iTo')?.value.trim() || '';
+        const journey = document.getElementById('iTripReturn')?.checked ? 'Return' : 'One way';
+        if (!pickup || !dropoff) { alert('Please enter both pickup and destination locations first.'); return null; }
+        return `Hello Aurex, I would like an instant quote.\n\nPickup: ${pickup}\nDestination: ${dropoff}\nJourney: ${journey}`;
+    });
+
+    attachWhatsAppButton('customQuoteWhatsAppBtn', () => {
+        const name = document.getElementById('cName')?.value.trim() || '';
+        const mobile = document.getElementById('cMobile')?.value.trim() || '';
+        const pickup = document.getElementById('cFrom')?.value.trim() || '';
+        const dropoff = document.getElementById('cTo')?.value.trim() || '';
+        if (!name || !mobile || !pickup || !dropoff) { alert('Please complete your name, mobile, pickup and drop-off details first.'); return null; }
+        return `Hello Aurex, I would like a custom quote.\n\nName: ${name}\nMobile: ${mobile}\nPickup: ${pickup}\nDrop-off: ${dropoff}\nTravel date: ${document.getElementById('cDate')?.value || ''}\nPickup time: ${document.getElementById('cTime')?.value || ''}\nPassengers: ${document.getElementById('cPassengers')?.value || ''}\nVehicle: ${document.getElementById('cVehicle')?.value || ''}\nOffered price: ${document.getElementById('cOffered')?.value || 'Not specified'}\nNotes: ${document.getElementById('cNotes')?.value || 'None'}`;
+    });
+
+    attachWhatsAppButton('corporateWhatsAppBtn', () => {
+        const name = document.getElementById('corpName')?.value.trim() || '';
+        const company = document.getElementById('corpCompany')?.value.trim() || '';
+        const phone = document.getElementById('corpPhone')?.value.trim() || '';
+        if (!name || !company || !phone) { alert('Please complete your name, company and phone details first.'); return null; }
+        return `Hello Aurex, I would like to open a corporate account.\n\nName: ${name}\nCompany: ${company}\nEmail: ${document.getElementById('corpEmail')?.value || ''}\nPhone: ${phone}\nJourneys per month: ${document.getElementById('corpJourneys')?.value || 'Not specified'}\nRequirements: ${document.getElementById('corpMessage')?.value || 'None'}`;
+    });
 
     // ── Driver Application: WhatsApp summary ──────────────────────────────────
     const driverWABtn = document.getElementById('submitDriverWhatsApp');

@@ -286,12 +286,13 @@ const Data = {
 
     async updatePricingRow(id, updates) {
         if (!db) initSupabase();
-        if (!db) return;
+        if (!db) return false;
         const { error } = await db
             .from('pricing')
             .update({ route: updates.route, saloon: updates.saloon, mpv: updates.mpv })
             .eq('id', id);
-        if (error) console.error('Update pricing error:', error);
+        if (error) { console.error('Update pricing error:', error); return false; }
+        return true;
     },
 
     async addPricingRow(route, saloon, mpv) {
