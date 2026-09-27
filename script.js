@@ -94,6 +94,13 @@ document.addEventListener('DOMContentLoaded', () => {
         'cardiff->manchester':      { saloon: 320, mpv: 350 }
     };
 
+    let livePricingRows = [];
+
+    function formatPrice(value) {
+        const n = Number(value) || 0;
+        return '£' + (Number.isInteger(n) ? n : n.toFixed(2));
+    }
+
     // Load live prices from Supabase (updates FIXED_ROUTE_PRICES in place)
     let livePricesReady;
     async function loadLivePrices() {
@@ -111,11 +118,40 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (exactKey) live[exactKey] = pricing;
             });
             if (Object.keys(live).length) FIXED_ROUTE_PRICES = live;
+            livePricingRows = data;
+            renderHomeSnapshot();
             window.dispatchEvent(new Event('pricesLoaded'));
         } catch (e) {
             console.warn('Could not load live prices:', e);
         }
     }
+
+    // Home page price snapshot cards — rendered from the admin-managed pricing table
+    function renderHomeSnapshot() {
+        const grid = document.getElementById('priceSnapshotGrid');
+        if (!grid || !livePricingRows.length) return;
+        const rows = livePricingRows.slice(0, 4);
+        grid.innerHTML = rows.map(row => {
+            const route = (row.route || '').trim();
+            const label = route.replace(/\bto\b/i, '→');
+            const href = 'book.html?route=' + encodeURIComponent(route);
+            return `
+                <div class="price-snap-card">
+                    <div class="price-snap-route">${label}</div>
+                    <div class="price-snap-vehicles">
+                        <span>Tesla / E-Class</span>
+                        <strong>${formatPrice(row.saloon)}</strong>
+                    </div>
+                    <div class="price-snap-vehicles">
+                        <span>V-Class 7-Seater</span>
+                        <strong>${formatPrice(row.mpv)}</strong>
+                    </div>
+                    <a href="${href}" class="btn-table" style="margin-top:1rem;">Book Now</a>
+                </div>`;
+        }).join('');
+    }
+
+    window.addEventListener('pricesLoaded', renderHomeSnapshot);
 
     function normalizeRouteText(route) {
         return (route || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().replace(/\s+/g, ' ');
